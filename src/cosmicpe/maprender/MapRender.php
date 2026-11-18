@@ -14,6 +14,7 @@ use pocketmine\world\format\SubChunk;
 use pocketmine\world\World;
 use SOFe\AwaitGenerator\Await;
 use SOFe\AwaitGenerator\Traverser;
+use function assert;
 use function count;
 use function imagealphablending;
 use function imagecolorallocatealpha;
@@ -26,7 +27,7 @@ use function imagesetpixel;
 final class MapRender{
 
 	public static function create(Plugin $plugin) : self{
-		return new self($plugin, MapColorPalette::default(), 16, 8, 2, Chunk::MIN_SUBCHUNK_INDEX, Chunk::MAX_SUBCHUNK_INDEX);
+		return new self($plugin, MapColorPalette::default(), 16, 8, 2, Chunk::MIN_SUBCHUNK_INDEX, Chunk::MAX_SUBCHUNK_INDEX, true);
 	}
 
 	/**
@@ -37,6 +38,7 @@ final class MapRender{
 	 * @param int|null $chunk_gens_per_tick number of chunks to generate per tick, or null to never generate chunks
 	 * @param int $min_subchunk_index sub-chunks at Y < this value are not scanned - useful for dimensions
 	 * @param int $max_subchunk_index sub-chunks at Y > this value are not scanned - useful for dimensions
+	 * @param bool $load_from_provider read unloaded chunks from world provider directly - slightly improves performance
 	 */
 	public function __construct(
 		readonly public Plugin $plugin,
@@ -45,7 +47,8 @@ final class MapRender{
 		readonly public ?int $chunk_loads_per_tick,
 		readonly public ?int $chunk_gens_per_tick,
 		readonly public int $min_subchunk_index,
-		readonly public int $max_subchunk_index
+		readonly public int $max_subchunk_index,
+		readonly public bool $load_from_provider = true
 	){}
 
 	/**
@@ -116,6 +119,7 @@ final class MapRender{
 		$x1 <= $x2 || throw new InvalidArgumentException("x1 ({$x1}) must be <= x2 ({$x2})");
 		$z1 <= $z2 || throw new InvalidArgumentException("z1 ({$z1}) must be <= z2 ({$z2})");
 
+		$provider = $world->getProvider();
 		$x0 = $x1;
 		$z0 = $z1;
 		$ax = 0;
@@ -151,7 +155,13 @@ final class MapRender{
 					}
 					$chunk = $world->getChunk($x0, $z0);
 					if($chunk === null && $this->chunk_loads_per_tick !== null){
-						$chunk = $world->loadChunk($x0, $z0);
+						if(!$this->load_from_provider){
+							$chunk = $world->loadChunk($x0, $z0);
+						}elseif(($chunk_data = $provider->loadChunk($x0, $z0)) !== null){
+							$chunk = new Chunk($chunk_data->getData()->getSubChunks(), $chunk_data->getData()->isPopulated());
+						}else{
+							$chunk = null;
+						}
 						if($chunk !== null){
 							$n_chunk_loads++;
 						}
@@ -200,16 +210,19 @@ final class MapRender{
 	 * layer]. colors can be accessed by reading this->palette->colors[colorIdx].
 	 */
 	public function colors(Chunk $chunk) : Generator{
-		$sub_chunks = $chunk->getSubChunks();
+		/** @var list<array{SubChunk, int}> $sub_chunks */
+		$sub_chunks = [];
+		$sub_chunks_ = $chunk->getSubChunks();
+		for($y = $this->max_subchunk_index; $y >= $this->min_subchunk_index; $y--){
+			if(!$sub_chunks_[$y]->isEmptyFast()){
+				$sub_chunks[] = [$sub_chunks_[$y], $y << SubChunk::COORD_BIT_SIZE];
+			}
+		}
 		for($x = 0; $x < Chunk::EDGE_LENGTH; $x++){
 			for($z = 0; $z < Chunk::EDGE_LENGTH; $z++){
 				$found = [];
-				for($y = $this->max_subchunk_index; $y >= $this->min_subchunk_index; $y--){
-					$sub_chunk = $sub_chunks[$y];
-					if($sub_chunk->isEmptyFast()){
-						continue;
-					}
-					$yo = $y << SubChunk::COORD_BIT_SIZE;
+				foreach($sub_chunks as [$sub_chunk, $yo]){
+					assert($sub_chunk instanceof SubChunk);
 					for($dy = SubChunk::EDGE_LENGTH - 1; $dy >= 0; $dy--){
 						$block_id = $sub_chunk->getBlockStateId($x, $dy, $z);
 						if(!isset($this->palette->blocks[$block_id])){
