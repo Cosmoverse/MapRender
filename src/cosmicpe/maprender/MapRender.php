@@ -27,12 +27,14 @@ use function imagesetpixel;
 final class MapRender{
 
 	public static function create(Plugin $plugin) : self{
-		return new self($plugin, MapColorPalette::default(), 16, 8, 2, Chunk::MIN_SUBCHUNK_INDEX, Chunk::MAX_SUBCHUNK_INDEX, true);
+		return new self($plugin);
 	}
+
+	readonly public MapColorPalette $palette;
 
 	/**
 	 * @param Plugin $plugin
-	 * @param MapColorPalette $palette colors used to represent blocks
+	 * @param MapColorPalette|null $palette colors used to represent blocks
 	 * @param int $chunks_per_tick number of chunks to process per tick
 	 * @param int|null $chunk_loads_per_tick number of chunks to load per tick, or null to never read unloaded chunks
 	 * @param int|null $chunk_gens_per_tick number of chunks to generate per tick, or null to never generate chunks
@@ -42,14 +44,16 @@ final class MapRender{
 	 */
 	public function __construct(
 		readonly public Plugin $plugin,
-		readonly public MapColorPalette $palette,
-		readonly public int $chunks_per_tick,
-		readonly public ?int $chunk_loads_per_tick,
-		readonly public ?int $chunk_gens_per_tick,
-		readonly public int $min_subchunk_index,
-		readonly public int $max_subchunk_index,
+		?MapColorPalette $palette = null,
+		readonly public int $chunks_per_tick = 16,
+		readonly public ?int $chunk_loads_per_tick = 8,
+		readonly public ?int $chunk_gens_per_tick = 2,
+		readonly public int $min_subchunk_index = Chunk::MIN_SUBCHUNK_INDEX,
+		readonly public int $max_subchunk_index = Chunk::MAX_SUBCHUNK_INDEX,
 		readonly public bool $load_from_provider = true
-	){}
+	){
+		$this->palette = $palette ?? MapColorPalette::default();
+	}
 
 	/**
 	 * Asynchronously reads chunks within the specified region from a world and renders a 2D map as a PHP GdImage with
