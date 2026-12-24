@@ -100,5 +100,5 @@ $render = new MapRender(
 
 ## Sample rendered output
 <p align="center">
-    <img src="https://github.com/user-attachments/assets/8ce701d4-a706-4acf-bbc4-048f9e9511ad"/>
+    <img src="https://github.com/user-attachments/assets/8ce701d4-a706-4acf-bbc4-048f9e9511ad?raw=true"/>
 </p>
