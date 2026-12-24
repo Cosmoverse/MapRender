@@ -7,6 +7,7 @@ namespace cosmicpe\maprender;
 use GdImage;
 use Generator;
 use InvalidArgumentException;
+use pocketmine\block\Block;
 use pocketmine\plugin\Plugin;
 use pocketmine\scheduler\ClosureTask;
 use pocketmine\world\format\Chunk;
@@ -14,6 +15,7 @@ use pocketmine\world\format\SubChunk;
 use pocketmine\world\World;
 use SOFe\AwaitGenerator\Await;
 use SOFe\AwaitGenerator\Traverser;
+use function array_fill;
 use function assert;
 use function count;
 use function imagealphablending;
@@ -23,6 +25,7 @@ use function imagecreatetruecolor;
 use function imagefill;
 use function imagesavealpha;
 use function imagesetpixel;
+use function min;
 
 final class MapRender{
 
@@ -32,6 +35,9 @@ final class MapRender{
 
 	readonly public MapColorPalette $palette;
 
+	/** @var array<int, array{float|null, float, float, float}> */
+	readonly private array $modifiers;
+
 	/**
 	 * @param Plugin $plugin
 	 * @param MapColorPalette|null $palette colors used to represent blocks
@@ -40,6 +46,7 @@ final class MapRender{
 	 * @param int|null $chunk_gens_per_tick number of chunks to generate per tick, or null to never generate chunks
 	 * @param int $min_subchunk_index sub-chunks at Y < this value are not scanned - useful for dimensions
 	 * @param int $max_subchunk_index sub-chunks at Y > this value are not scanned - useful for dimensions
+	 * @param positive-int|null $cavity minimum consecutive air blocks above the rendered surface, or null to disable cavity detection
 	 * @param bool $load_from_provider read unloaded chunks from world provider directly - slightly improves performance
 	 */
 	public function __construct(
@@ -50,9 +57,21 @@ final class MapRender{
 		readonly public ?int $chunk_gens_per_tick = 2,
 		readonly public int $min_subchunk_index = Chunk::MIN_SUBCHUNK_INDEX,
 		readonly public int $max_subchunk_index = Chunk::MAX_SUBCHUNK_INDEX,
+		readonly public ?int $cavity = null,
 		readonly public bool $load_from_provider = true
 	){
 		$this->palette = $palette ?? MapColorPalette::default();
+		$min_y = $min_subchunk_index << SubChunk::COORD_BIT_SIZE;
+		$max_y = (($max_subchunk_index + 1) << SubChunk::COORD_BIT_SIZE) - 1;
+		$modifiers = array_fill($min_y, $max_y - $min_y + 1, [null, 0.5294, 0.7058, 0.8627]);
+		if($cavity !== null){
+			$scale = 0.6 / ($max_y - $min_y);
+			foreach($modifiers as $y => [, $a, $b, $c]){
+				$depth = 0.4 + ($y - $min_y) * $scale;
+				$modifiers[$y] = [$depth, $a * $depth, $b * $depth, $c * $depth];
+			}
+		}
+		$this->modifiers = $modifiers;
 	}
 
 	/**
@@ -83,23 +102,25 @@ final class MapRender{
 		while(yield from $reader->next($entry)){
 			[$x, $y, $z, $color, $layer] = $entry;
 			[$r, $g, $b, $a] = $this->palette->colors[$color];
+			$modifiers = $this->modifiers[$y];
+			$modifier = $modifiers[0];
 			if($layer === 1){
 				$elevation[$x][$z] = $y;
 				if(isset($elevation[$x][$z - 1], $elevation[$x - 1][$z - 1])){
 					$north = $elevation[$x][$z - 1];
 					$north_west = $elevation[$x - 1][$z - 1];
 					$modifier = match(true){
-						$north > $y && $north_west > $y => 0.5294,
-						$north > $y && $north_west <= $y => 0.7058,
-						$north >= $y || $north_west >= $y => 0.8627,
-						default => null
+						$north > $y && $north_west > $y => $modifiers[1],
+						$north > $y && $north_west <= $y => $modifiers[2],
+						$north >= $y || $north_west >= $y => $modifiers[3],
+						default => $modifiers[0]
 					};
-					if($modifier !== null){
-						$r = (int) ($r * $modifier);
-						$g = (int) ($g * $modifier);
-						$b = (int) ($b * $modifier);
-					}
 				}
+			}
+			if($modifier !== null){
+				$r = (int) ($r * $modifier);
+				$g = (int) ($g * $modifier);
+				$b = (int) ($b * $modifier);
 			}
 			$color = imagecolorallocatealpha($image, $r, $g, $b, 127 - ($a >> 1));
 			imagesetpixel($image, $x, $z, $color);
@@ -214,6 +235,7 @@ final class MapRender{
 	 * layer]. colors can be accessed by reading this->palette->colors[colorIdx].
 	 */
 	public function colors(Chunk $chunk) : Generator{
+		$cavity_map = $this->cavity !== null ? $this->cavityMap($chunk, $this->cavity) : [];
 		/** @var list<array{SubChunk, int}> $sub_chunks */
 		$sub_chunks = [];
 		$sub_chunks_ = $chunk->getSubChunks();
@@ -222,12 +244,14 @@ final class MapRender{
 				$sub_chunks[] = [$sub_chunks_[$y], $y << SubChunk::COORD_BIT_SIZE];
 			}
 		}
+		$index = 0;
 		for($x = 0; $x < Chunk::EDGE_LENGTH; $x++){
 			for($z = 0; $z < Chunk::EDGE_LENGTH; $z++){
+				$column_y = $cavity_map[$index++] ?? null;
 				$found = [];
 				foreach($sub_chunks as [$sub_chunk, $yo]){
 					assert($sub_chunk instanceof SubChunk);
-					for($dy = SubChunk::EDGE_LENGTH - 1; $dy >= 0; $dy--){
+					for($dy = $column_y === null ? SubChunk::EDGE_LENGTH - 1 : min(SubChunk::EDGE_LENGTH - 1, $column_y - $yo); $dy >= 0; $dy--){
 						$block_id = $sub_chunk->getBlockStateId($x, $dy, $z);
 						if(!isset($this->palette->blocks[$block_id])){
 							continue;
@@ -251,6 +275,26 @@ final class MapRender{
 				}
 			}
 		}
+	}
+
+	/** @return list<int|null> */
+	private function cavityMap(Chunk $chunk, int $cavity) : array{
+		$min_y = $this->min_subchunk_index << SubChunk::COORD_BIT_SIZE;
+		$max_y = (($this->max_subchunk_index + 1) << SubChunk::COORD_BIT_SIZE) - 1;
+		$map = [];
+		for($x = 0; $x < Chunk::EDGE_LENGTH; ++$x){
+			for($z = 0; $z < Chunk::EDGE_LENGTH; ++$z){
+				$height = 0;
+				for($y = $max_y; $y >= $min_y; --$y){
+					$height = $chunk->getBlockStateId($x, $y, $z) === Block::EMPTY_STATE_ID ? $height + 1 : 0;
+					if($height === $cavity){
+						break;
+					}
+				}
+				$map[] = $y >= $min_y ? $y : null;
+			}
+		}
+		return $map;
 	}
 
 	/**
