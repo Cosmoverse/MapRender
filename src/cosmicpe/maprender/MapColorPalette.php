@@ -20,6 +20,7 @@ final class MapColorPalette{
 		$translator = TypeConverter::getInstance()->getBlockTranslator();
 		$blocks = [];
 		$colors = [];
+		$indices = [];
 		foreach($registry->getAllKnownStates() as $id => $state){
 			$name = $translator->internalIdToNetworkStateData($state->getStateId())->getName();
 			$name = explode(":", $name)[1];
@@ -28,8 +29,11 @@ final class MapColorPalette{
 			}
 			[$r, $g, $b, $a] = $values[$name];
 			$index = ($r << 24) | ($g << 16) | ($b << 8) | $a;
-			$colors[$index] = [$r, $g, $b, $a];
-			$blocks[$id] = $index;
+			if(!isset($indices[$index])){
+				$indices[$index] = count($colors);
+				$colors[] = [$r, $g, $b, $a];
+			}
+			$blocks[$id] = $indices[$index];
 		}
 		return $instance = new self($blocks, $colors, [0, 0, 0, 0]);
 	}
