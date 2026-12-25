@@ -11,12 +11,12 @@ use pocketmine\block\Block;
 use pocketmine\plugin\Plugin;
 use pocketmine\scheduler\ClosureTask;
 use pocketmine\world\format\Chunk;
+use pocketmine\world\format\PalettedBlockArray;
 use pocketmine\world\format\SubChunk;
 use pocketmine\world\World;
 use SOFe\AwaitGenerator\Await;
 use SOFe\AwaitGenerator\Traverser;
 use function array_fill;
-use function assert;
 use function count;
 use function imagealphablending;
 use function imagecolorallocatealpha;
@@ -236,12 +236,12 @@ final class MapRender{
 	 */
 	public function colors(Chunk $chunk) : Generator{
 		$cavity_map = $this->cavity !== null ? $this->cavityMap($chunk, $this->cavity) : [];
-		/** @var list<array{SubChunk, int}> $sub_chunks */
+		/** @var list<array{PalettedBlockArray, int}> $sub_chunks */
 		$sub_chunks = [];
 		$sub_chunks_ = $chunk->getSubChunks();
 		for($y = $this->max_subchunk_index; $y >= $this->min_subchunk_index; $y--){
 			if(!$sub_chunks_[$y]->isEmptyFast()){
-				$sub_chunks[] = [$sub_chunks_[$y], $y << SubChunk::COORD_BIT_SIZE];
+				$sub_chunks[] = [$sub_chunks_[$y]->getBlockLayers()[0], $y << SubChunk::COORD_BIT_SIZE];
 			}
 		}
 		$index = 0;
@@ -249,10 +249,9 @@ final class MapRender{
 			for($z = 0; $z < Chunk::EDGE_LENGTH; $z++){
 				$column_y = $cavity_map[$index++] ?? null;
 				$found = [];
-				foreach($sub_chunks as [$sub_chunk, $yo]){
-					assert($sub_chunk instanceof SubChunk);
+				foreach($sub_chunks as [$blocks, $yo]){
 					for($dy = $column_y === null ? SubChunk::EDGE_LENGTH - 1 : min(SubChunk::EDGE_LENGTH - 1, $column_y - $yo); $dy >= 0; $dy--){
-						$block_id = $sub_chunk->getBlockStateId($x, $dy, $z);
+						$block_id = $blocks->get($x, $dy, $z);
 						if(!isset($this->palette->blocks[$block_id])){
 							continue;
 						}
